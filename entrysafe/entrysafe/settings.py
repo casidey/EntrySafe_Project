@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 import dj_database_url
@@ -149,10 +150,50 @@ STATICFILES_DIRS = [
     BASE_DIR / "static",
 ]
 
-# Uploaded files (registration proof documents). These are served only through
-# an admin-protected view, never directly from MEDIA_URL.
+# Uploaded files (ID proofs and restriction photos). These are served only through
+# protected views, never directly from MEDIA_URL.
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+# Where uploads are kept:
+#   - SUPABASE_S3_BUCKET set in .env: the private Supabase Storage bucket, reached
+#     through Supabase's S3-compatible endpoint (django-storages + boto3);
+#   - otherwise, and always while running tests: the local media/ folder.
+# Copy files that are already in media/ into the bucket with `python manage.py push_media`.
+RUNNING_TESTS = len(sys.argv) > 1 and sys.argv[1] == "test"
+SUPABASE_S3_BUCKET = "" if RUNNING_TESTS else os.environ.get("SUPABASE_S3_BUCKET", "").strip()
+
+if SUPABASE_S3_BUCKET:
+    from botocore.config import Config as BotoConfig
+
+    DEFAULT_FILE_STORAGE_SETTINGS = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": SUPABASE_S3_BUCKET,
+            "endpoint_url": os.environ["SUPABASE_S3_ENDPOINT"],
+            "region_name": os.environ["SUPABASE_S3_REGION"],
+            "access_key": os.environ["SUPABASE_S3_ACCESS_KEY_ID"],
+            "secret_key": os.environ["SUPABASE_S3_SECRET_ACCESS_KEY"],
+            "default_acl": None,       # the bucket stays private
+            "file_overwrite": False,   # same name twice -> Django picks a new name
+            "querystring_auth": True,  # any generated URL is signed and expires
+            # Supabase uses path-style URLs; newer boto3 versions add checksums that
+            # S3-compatible services may reject, so only send them when required.
+            "client_config": BotoConfig(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
+        },
+    }
+else:
+    DEFAULT_FILE_STORAGE_SETTINGS = {"BACKEND": "django.core.files.storage.FileSystemStorage"}
+
+STORAGES = {
+    "default": DEFAULT_FILE_STORAGE_SETTINGS,
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
 
 
 # Email
